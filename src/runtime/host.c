@@ -21,6 +21,7 @@
 #include <windows.h>
 #include <mmsystem.h>
 #include <dsound.h>
+#include <io.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -204,8 +205,8 @@ static void screen_present(void) {
     static int full = -1;
     double now = real_ms();
     if (!g_wnd || !IsWindowVisible(g_wnd) || now - g_presented_at < g_present_ms) return;
-    /* Behind the clock: the steps come first, down to 10 pictures a second. */
-    if (g_late_ms > g_step_ms && now - g_presented_at < 100) return;
+    /* Behind the clock (or --fast): the steps come first, down to 10 pictures a second. */
+    if ((g_fast || g_late_ms > g_step_ms) && now - g_presented_at < 100) return;
     screen_palette();
     if (!InterlockedExchange(&g_dirty, 0)) return;
     g_presented_at = now;
@@ -658,6 +659,7 @@ static LONG CALLBACK crash(EXCEPTION_POINTERS* ep) {
             g_eax, g_ecx, g_edx, g_ebx, g_esp, g_ebp, g_esi, g_edi);
     native32_dump_icalls(12);
     recomp_trace_flush();
+    fflush(NULL);
     TerminateProcess(GetCurrentProcess(), 3);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -712,8 +714,10 @@ static int host_main(int argc, char** argv) {
     char exe[MAX_PATH], args[1024] = "", line[2 * MAX_PATH + 1100];
     int run = 0;
     LARGE_INTEGER q;
-    setvbuf(stderr, NULL, _IONBF, 0);
-    setvbuf(stdout, NULL, _IONBF, 0);
+    /* A log on a slow disk must not hold the game up (unbuffered, it is one write
+     * a character: 30 s to load a table). Flushed at exit, crash and watchdog. */
+    setvbuf(stderr, NULL, _isatty(_fileno(stderr)) ? _IONBF : _IOFBF, 1 << 16);
+    setvbuf(stdout, NULL, _isatty(_fileno(stdout)) ? _IONBF : _IOFBF, 1 << 16);
     for (int i = 1; i < argc && strcmp(argv[i], "--guest"); i++) {
         int rc;
         if (!strcmp(argv[i], "--headless") && (rc = native32_headless()) >= 0) return rc;
