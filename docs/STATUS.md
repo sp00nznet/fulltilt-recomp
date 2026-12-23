@@ -10,7 +10,7 @@ Updated 2026-12-23.
 | Physics | 125 steps a second at any picture rate, and the same ball path to the last digit ([below](#the-physics)) |
 | Sound | DirectSound opens. Music is off until Ctrl+M, as the game ships; it then streams to the MIDI device. Nobody has listened |
 | Lift | 6,200 functions, 0 errors, 15 unimplemented instructions (`aad`, `sgdt`, `das`, `aaa`; not looked into, none stopped a run) |
-| Build | netlab farm (clang-cl), and `Setup.cmd` end to end from a clean clone on a test VM (MSVC, 3 minutes) |
+| Build | netlab farm (clang-cl), and `Setup.cmd` end to end from a clean clone on a test VM (MSVC, 2 to 3 minutes). Both builds give the same traces |
 
 | Launch | Flippers up | Score |
 |---|---|---|
