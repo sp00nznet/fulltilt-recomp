@@ -11,3 +11,8 @@
 - Pausing no longer keeps a CPU core busy.
 - The log can no longer hold the game up: on a slow disk a table took up to
   36 s to load, and a line printed in the main loop stalled the ball.
+- The remaster round: smooth motion, an Xbox controller with an analogue
+  plunger, quicker flippers, mouse nudging in our full screen, the game's menus
+  in F10, and `--classic` for the game as it was.
+- `--auto` plays a table by itself; missions, quests, modes, multiball, tilt and
+  games for two to four players have now been seen.

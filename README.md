@@ -12,7 +12,7 @@ and the binaries are not patched.
 ## Status
 
 **All three tables play**, by script: the plunger launches, the flippers answer
-their keys and the score climbs. The launcher starts each table and the tables
+their keys and the score climbs; missions, multiball and tilt have been seen. The launcher starts each table and the tables
 go back to it. Nobody has played it by hand yet, and nobody has listened to it.
 See **[docs/STATUS.md](docs/STATUS.md)** for what was measured and what was not
 tried.
@@ -65,10 +65,33 @@ checks, and says so if yours is older.
 | F2, F3, F8 | new game, pause, change the keys |
 | Ctrl+M | music (off at first; F3 to go on playing) |
 | F4 or F11 | full screen |
-| F10 | the picture's settings |
+| F10 | settings, and the game's own menus too (full screen has no menu bar) |
+| F9, F12 | colour, scaling |
 
-Settings and high scores are in `FullTilt-registry.reg`, in the folder it is
-started from. The Windows registry is not touched. `PCRECOMP_MUTE=1` in the
+An Xbox controller works as well:
+
+| Controller | |
+|---|---|
+| Triggers, or bumpers | the flippers |
+| Right stick, pulled down | the plunger: how far it is pulled is how hard it hits. Let go to launch |
+| A | the plunger, as Space does it |
+| Left stick or d-pad: left, right, up | bump the table |
+| Start, Back | pause, new game |
+
+`controller.ini` changes them (F10 opens it). Leave the game's own "Enable
+Joystick" (F8) off, or it reads the pad a second time. With "Use Mouse for
+Nudging" ticked in F8, moving the mouse in full screen bumps the table.
+
+**Smooth motion** (F10) draws the ball and the flippers between two steps of
+the physics. It shows them one step, 8 ms, late and changes nothing in the
+game. `--classic` starts the game as it was: no smooth motion, no pad, natural
+colours, a window of the table's own size.
+
+The largest table on the disc is 960x666, and that is what is shown. Nothing
+sharper exists on it.
+
+The game's settings and high scores are in `FullTilt-registry.reg`, in the folder
+it is started from; the picture's are in `FullTilt.ini`. The Windows registry is not touched. `PCRECOMP_MUTE=1` in the
 environment silences it.
 
 For testing, `--headless` runs on a desktop of its own, `--shot S FILE.bmp`

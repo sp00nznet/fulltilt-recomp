@@ -5,8 +5,10 @@ Updated 2026-12-23.
 | | |
 |---|---|
 | Boots | The launcher with its three tables, and each table on its own |
-| Plays | All three tables, by script: launch, ball in play, flippers, score, a whole game to the high score table |
-| Around it | Table to launcher and back, pause, demo, the three resolutions, exit (code 0), high scores saved |
+| Plays | All three tables, by script and by a player of our own that presses only the keys: missions, quests and modes, multiball, tilt, two to four players, game over, names for the high scores ([below](#played-further)) |
+| Around it | Table to launcher and back, pause, demo, the three resolutions, exit (code 0), high scores there after a restart |
+| Window | The presenter's: scaling, full screen, F10 with the game's own menus in it, dialogs on top of the full screen |
+| Controls | Keys, the F8 dialog's changes, mouse nudge, Xbox controller with an analogue plunger ([below](#controls-and-latency)) |
 | Physics | 125 steps a second at any picture rate, and the same ball path to the last digit ([below](#the-physics)) |
 | Sound | DirectSound opens. Music is off until Ctrl+M, as the game ships; it then streams to the MIDI device. Nobody has listened |
 | Lift | 6,200 functions, 0 errors, 15 unimplemented instructions (`aad`, `sgdt`, `das`, `aaa`; not looked into, none stopped a run) |
@@ -31,13 +33,72 @@ Every image is the game's own frame (`--shot`), never a screen read.
 ## Not tried
 
 - Anything by hand, or by ear: every run was scripted, on muted machines.
-- The mouse nudge, the joystick, the bump keys, the key settings (F8), Help.
-- Full screen, and the presenter's F9 to F12 keys.
-- Play past the first turn with two to four players. (Choosing two players and
-  starting a game works.)
+- A real controller (a stand-in `xinput1_4.dll` was, below), and the game's own
+  joystick option.
+- A real GPU, or a display above 60 Hz: the test VM draws in software.
+- Help. The disc's help is a Windows 95 `.hlp`, which Windows no longer opens.
 - The intro movie's picture. The launcher plays `LOGO.AVI` on a first start
   and then shows its tables; nobody has looked at the movie.
 - Skulduggery and Dragon's Keep at the two smaller resolutions.
+
+## Played further
+
+`--auto SEED` plays by itself: it watches the ball and presses the flippers,
+the plunger and now and then a bump, all as keys. It is not good at it, and it
+starts a new game after each. `--events` logs what the table says.
+With `--fast`, 20 minutes of play take about two.
+
+| | Seen |
+|---|---|
+| Space Cadet | Launch Training, Target Practice and Science missions accepted; Science completed (jackpot 1,250,000, replay awarded); wormholes, weapons, flags and engine upgraded; game over |
+| Dragon's Keep | Quests: Rescue Maiden, Dragon Pass, Dragon Hoard, Wizard's Fury, Fire Lizards selected, and quest bonuses. Gargoyle Gaggle-Ball with two balls in play. Game over |
+| Skulduggery | Lava-Ball with three balls in play. Modes: Tavern, Treasure Hunt, Storm, Attack Ship, Bermuda Triangle. Bonuses, game over |
+
+| Mission completed | Gaggle-Ball | Lava-Ball | Attack Ship |
+|---|---|---|---|
+| ![](img/cadet-mission.png) | ![](img/dragon-multiball.png) | ![](img/pirates-lavaball.png) | ![](img/pirates-mode.png) |
+
+The same seed gives the same game: five of these games, run again on another
+machine, logged the same 2,266 events.
+
+Holding a bump key says "Careful...", then "TILT!" after a quarter of a second,
+on all three tables; the flippers are dead until the ball is lost.
+
+![](img/dragon-tilt.png)
+
+Two players on Space Cadet, four on Dragon's Keep and three on Skulduggery each
+played whole games, turn by turn, and each player who made the table was
+asked for a name. After Game > Exit and a new start the scores were there, on all
+three. Like the original, the game writes them when it exits: end the
+process another way and they are lost.
+
+Sounds and Music switch from the menu and by keys, say so on the table, and are
+still set after a restart.
+
+## Controls and latency
+
+F8 changes a key (the left flipper to D: D lifts it, Z no longer does, and the
+controller follows). Its "Use Mouse for Nudging (In Full Screen Mode)" worked
+only in the original's own full screen; it works in ours. A dialog opened in
+full screen comes up on top of it with the pointer shown.
+
+A controller's bump is a tap of 100 ms however long the stick is held: the game
+counts the time, and a held bump is a tilt. The analogue plunger sets the
+number the Space key counts up.
+
+From a key (or trigger) to the flipper, ms: the mean of 150 presses in three
+alternating runs (least to most):
+
+| | Flipper moves | Picture handed to the display |
+|---|---|---|
+| `--classic`: the keys as the game reads them | 8.9 (0.2 to 29.0) | 25.2 (14.6 to 54.0) |
+| Now | 4.2 (0.3 to 11.8) | 16.1 (2.4 to 44.7) |
+| Now, a trigger (a stand-in controller) | 5.7 (0.6 to 21.2) | 17.6 (3.1 to 41.9) |
+
+A key that arrives while the loop waits for the next step goes into that step,
+not the one after. Pictures are made just before the display wants them.
+Measured on a VM without a GPU at about 60 pictures a second; what the display adds is
+not in it.
 
 ## The physics
 
@@ -70,6 +131,23 @@ The runs with `--fast` (no waiting) give the same traces again. The test VM
 draws in software, so 58 a second is its ceiling. Nothing above that was
 measured on it.
 
+### Smooth motion
+
+A picture shows the ball and the flippers between their last two steps, at the
+moment the picture is for: up to 8 ms behind. They are moved there, drawn by the game's own
+routines, and moved back. The steps never see it: with it on, with it off (`--classic`) and at
+`--vsync 0 --present 4`, the script above gives identical traces and scores on
+all three tables.
+
+The same 20 seconds of Space Cadet at 60 pictures a second, by where each
+picture drew the moving ball on its path:
+
+| | Pictures between two steps | Spread of the moment shown (5% to 95%) |
+|---|---|---|
+| Smooth motion | 836 of 860 | 0.01 ms |
+| Off | 2 of 860 | 7.9 ms |
+| `--classic` | 1 of 857 | 7.8 ms |
+
 A stop of more than 200 ms (a slow start, a MIDI device opening) is taken out
 of the game's time, not caught up. The run's last line counts them.
 
@@ -91,6 +169,14 @@ asks "Yes [Left] No [Right]".
   ignored the size. pcrecomp's private registry now does too
   (pcrecomp#308).
 
+## The picture
+
+The disc has each table drawn at exactly three sizes, for windows of 600x416,
+752x520 and 960x666. The largest table pictures in the data files are 583x751
+(Space Cadet), 503x679 (Dragon's Keep) and 569x683 (Skulduggery), 8-bit. The
+largest is what the game picks here and what is shown. Nothing sharper exists,
+so the rest is scaling (F12).
+
 ## The disc
 
 No CD check was met and no copy protection was found. The launcher
@@ -109,3 +195,8 @@ Times are seconds of play since the table came up. 0x20 is Space, 0x5A is Z and
 `--dialogs FILE.bmp` photographs a dialog and presses its first button. Run it
 again with `--present 1` and `--present 100`: `a.csv` must not change.
 `--guest` and the game's own arguments go last.
+
+Tests of the controller need no controller: build the target `xinput1_4`, put the DLL
+beside the programs and use `--pad BUTTONS,LT,RT,LX,LY,RX,RY@S`. `--latency 50` and
+`--latency-pad 50` measure the table above; `--pictures FILE.csv` logs where each
+picture drew the ball. `PRESENT_SHOT=FILE.bmp` saves the window as it was drawn.
