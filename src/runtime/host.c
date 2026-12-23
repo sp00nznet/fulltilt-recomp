@@ -96,7 +96,7 @@ static LONGLONG g_qpf, g_t0;
 static double g_epoch;                   /* real ms at game time 0 */
 static volatile LONG g_steps, g_dropped, g_midi_blocks;
 static DWORD g_asked, g_loop0;
-static double g_real0, g_real1, g_lost_ms, g_late_ms;
+static double g_real0, g_real1, g_lost_ms, g_late_ms, g_paused_ms;
 static DWORD g_main_thread;
 
 static double real_ms(void) {
@@ -106,6 +106,7 @@ static double real_ms(void) {
 }
 
 static void on_step(DWORD now);
+static void idle(void);
 
 static DWORD WINAPI ft_timeGetTime(void) {
     DWORD last = TABLE && GetCurrentThreadId() == g_main_thread ? MEM32(V_LAST) : 0;
@@ -325,6 +326,7 @@ static BOOL WINAPI ft_PeekMessageA(LPMSG m, HWND h, UINT lo, UINT hi, UINT flags
     for (;;) {
         if (TABLE) screen_present();
         BOOL r = PeekMessageA(m, h, lo, hi, flags);
+        if (!r && TABLE) idle();
         if (!r || !(flags & PM_REMOVE) || !TABLE || !present_takes_message(m)) return r;
         TranslateMessage(m);
         DispatchMessageA(m);
@@ -382,7 +384,7 @@ static UINT WINAPI ft_WinExec(LPCSTR cmd, UINT show) {
 static void report(void) {
     static volatile LONG once;
     if (!TABLE || InterlockedExchange(&once, 1)) return;
-    double s = (g_real1 - g_real0) / 1000;
+    double s = (g_real1 - g_real0 - g_paused_ms) / 1000;
     printf("[physics] %ld steps of %d ms", g_steps, g_step_ms);
     if (s > 0) printf(" in %.2f s: %.3f a second", s, (g_steps - 1) / s);
     printf("; %ld pictures, %ld stalls (%.0f ms), %ld music blocks; score %d\n", g_presents, g_dropped, g_lost_ms, g_midi_blocks, score_now());
@@ -550,7 +552,7 @@ static void launcher_shot(const char* file) {
             SelectClipRgn(dc, rg);
             DeleteObject(rg);
             SetViewportOrgEx(dc, p.x, p.y, NULL);
-            int std = !_stricmp(cls, "Button") || !_stricmp(cls, "Static");
+            int std = !_stricmp(cls, "Button") || !_stricmp(cls, "Edit") || !_stricmp(cls, "Static");
             if (std) SendMessageA(g_tree[i], WM_PRINTCLIENT, (WPARAM)dc, PRF_CLIENT | PRF_ERASEBKGND);
             else {
                 g_print_wnd = g_tree[i], g_print = dc;
@@ -591,6 +593,29 @@ static DWORD WINAPI launcher_script(LPVOID unused) {
     }
     return 0;
 }
+/* --dialogs FILE.bmp: a table's dialogs hold its loop, and so the script. Take
+ * a picture of each (the last one stays) and press its first button. */
+static const char* g_dialogs;
+static DWORD WINAPI dialog_script(LPVOID unused) {
+    (void)unused;
+    for (;;) {
+        Sleep(1000);
+        tree();
+        for (int i = 0; i < g_ntree; i++) {
+            char cls[16] = "", text[64] = "";
+            GetClassNameA(g_tree[i], cls, sizeof cls);
+            if (strcmp(cls, "#32770")) continue;
+            HWND dlg = g_tree[i];
+            GetWindowTextA(dlg, text, sizeof text);
+            printf("[dialog] \"%s\"\n", text);
+            launcher_shot(g_dialogs);
+            HWND ok = FindWindowExA(dlg, NULL, "Button", NULL);    /* its id is the game's own */
+            PostMessageA(dlg, WM_COMMAND, GetDlgCtrlID(ok), (LPARAM)ok);
+            Sleep(1000);
+            break;
+        }
+    }
+}
 /* By time, equal times in the order given: with both flippers on one step,
  * which key comes first answers the tables' "Yes [Left] No [Right]". */
 static void script_sort(void) {
@@ -606,12 +631,7 @@ static void key(int vk, int down) {
     SendMessageA(g_wnd, down ? WM_KEYDOWN : WM_KEYUP, vk, down ? lp : lp | 0xC0000000);
 }
 
-static void on_step(DWORD now) {
-    if (!g_loop0) {
-        g_loop0 = now - g_step_ms;
-        printf("[loop] the main loop runs, %.1f s after the start; table %08X, %dx%d\n", real_ms() / 1000, table_ptr(), frame_w(), frame_h());
-    }
-    double s = (now - g_loop0) / 1000.0;
+static void script(double s) {
     for (int i = 0; i < g_nev; i++) {
         if (g_ev[i].done || g_ev[i].at > s) continue;
         g_ev[i].done = 1;
@@ -619,6 +639,31 @@ static void on_step(DWORD now) {
         else if (g_ev[i].kind == EV_COMMAND) PostMessageA(g_wnd, WM_COMMAND, g_ev[i].x, 0);
         else key(g_ev[i].x, g_ev[i].kind == EV_DOWN);
     }
+}
+
+/* An empty queue. Paused (F3), the game spins on it and never asks for the
+ * time: rest the CPU, keep the pause out of the clock, and let the script's
+ * time run on, or it could not send the key that ends the pause. */
+static void idle(void) {
+    static LONG steps;
+    static int empty;
+    static double t0;
+    double t = real_ms();
+    if (g_steps != steps || !g_loop0) { steps = g_steps, empty = 0; return; }
+    if (++empty < 10) { t0 = t; return; }
+    g_epoch += t - t0, g_paused_ms += t - t0;
+    t0 = t;
+    script((MEM32(V_LAST) - g_loop0 + g_paused_ms) / 1000.0);
+    Sleep(5);
+}
+
+static void on_step(DWORD now) {
+    if (!g_loop0) {
+        g_loop0 = now - g_step_ms;
+        printf("[loop] the main loop runs, %.1f s after the start; table %08X, %dx%d\n", real_ms() / 1000, table_ptr(), frame_w(), frame_h());
+    }
+    double s = (now - g_loop0) / 1000.0;
+    script(s + g_paused_ms / 1000);
     uint32_t b = ball_now();
     if (g_trace)
         fprintf(g_trace, "%ld,%.3f,%.6g,%.6g,%d\n", g_steps, s, b ? *(float*)(uintptr_t)(b + BALL_X) : 0,
@@ -636,6 +681,7 @@ void recomp_not_lifted(uint32_t va) {
     fprintf(stderr, "\n[not-lifted] sub_%08X  (called from 0x%08X)\n", va, g_cur_func);
     recomp_dump_trace("not-lifted");
     native32_dump_icalls(8);
+    fflush(NULL);
     TerminateProcess(GetCurrentProcess(), 2);
 }
 recomp_func_t recomp_lookup_manual(uint32_t va) { (void)va; return NULL; }
@@ -753,6 +799,7 @@ static int host_main(int argc, char** argv) {
             g_ev[g_nev - 1].at += 0.1;
         }
         else if (!strcmp(a, "--command") && more) { if (!add_event(EV_COMMAND, argv[++i])) return 1; }
+        else if (!strcmp(a, "--dialogs") && more) { static char full[MAX_PATH]; GetFullPathNameA(argv[++i], MAX_PATH, full, NULL); g_dialogs = full; }
         else if (!strcmp(a, "--click") && more) { if (!add_event(EV_CLICK, argv[++i])) return 1; }
         else if (!strcmp(a, "--shot") && i + 2 < argc && g_nev < 512) {
             char full[MAX_PATH];
@@ -825,6 +872,7 @@ static int host_main(int argc, char** argv) {
     if (!SetCurrentDirectoryA(g_prog_dir)) { fprintf(stderr, "cannot enter %s\n", g_prog_dir); return 1; }
     if (g_watchdog_s) CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
     script_sort();
+    if (g_dialogs) CloseHandle(CreateThread(NULL, 0, dialog_script, NULL, 0, NULL));
     if (!TABLE && g_nev) CloseHandle(CreateThread(NULL, 0, launcher_script, NULL, 0, NULL));
     if (!native32_attach_imports(EXE_BASE)) return 1;
     native32_call_guest(entry, 0, NULL);

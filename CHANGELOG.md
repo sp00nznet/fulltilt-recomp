@@ -8,3 +8,6 @@
 - The three tables play from a script: launch, flippers, score.
 - The physics has a clock of its own, 125 steps a second, whatever the
   picture rate. When a PC falls behind, pictures wait and the steps go on.
+- Pausing no longer keeps a CPU core busy.
+- The log can no longer hold the game up: on a slow disk a table took up to
+  36 s to load, and a line printed in the main loop stalled the ball.

@@ -62,6 +62,7 @@ Until its change reaches main, this needs pcrecomp branch `fulltilt`.
 | Space | hold and let go: the plunger |
 | X, . and Up | bump the table |
 | F2, F3, F8 | new game, pause, change the keys |
+| Ctrl+M | music (off at first; F3 to go on playing) |
 | F4 or F11 | full screen |
 | F10 | the picture's settings |
 
