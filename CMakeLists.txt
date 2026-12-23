@@ -53,7 +53,7 @@ function(program name exe dir title)
   target_link_options(${name} PRIVATE /BASE:0x70000000 /FIXED:NO /DYNAMICBASE:NO
     /NXCOMPAT /LARGEADDRESSAWARE /STACK:0x40000 /MANIFESTUAC:NO)
   pcrecomp_present(${name})
-  target_link_libraries(${name} PRIVATE user32 gdi32 shell32 kernel32 advapi32 winmm ole32 uuid dxguid
+  target_link_libraries(${name} PRIVATE user32 gdi32 shell32 kernel32 advapi32 winmm dwmapi ole32 uuid dxguid
     psapi dsound msacm32 version comctl32)
 endfunction()
 
@@ -62,3 +62,6 @@ target_compile_definitions(fulltilt PRIVATE PROG_LAUNCHER)
 program(cadet    CADET.EXE    "\\\\CADET"  "Full Tilt! - Space Cadet")
 program(dragon   DRAGON.EXE   "\\\\DRAGON" "Full Tilt! - Dragon's Keep")
 program(pirates  PIRATES.EXE  "\\\\PIRATE" "Full Tilt! - Skulduggery")
+
+# A controller for the tests (tools/fakepad.c); only when asked for.
+add_library(xinput1_4 SHARED EXCLUDE_FROM_ALL tools/fakepad.c)

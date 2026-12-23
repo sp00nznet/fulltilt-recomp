@@ -22,13 +22,15 @@
 #include <mmsystem.h>
 #include <dsound.h>
 #include <io.h>
+#include <dwmapi.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "native32.h"
 #include "recomp_trace.h"
-#include "present/present.h"
+#include "present/present_int.h"
 
 #define EXE_BASE 0x00400000u
 #ifdef PROG_LAUNCHER
@@ -37,8 +39,13 @@
 #define TABLE 1
 #endif
 
+static void game_menu(void* m);
+static void game_command(int id);
 present_hooks present_title = {
     .name = PROG_TITLE, .ini = "FullTilt.ini", .section = "display", .scale = PRESENT_SHARP,
+#if TABLE
+    .menu = game_menu, .command = game_command,
+#endif
 };
 
 static native32_module_t g_mods[] = { { PROG_EXE, EXE_BASE } };
@@ -58,14 +65,49 @@ static int g_headless;
 #define V_RES_H    OPERAND(0x421026u)   /* ... and heights */
 #define TABLE_SCORE 0x4A                /* -> the score box: its first dword is the score */
 #define TABLE_BALLS 0x13A               /* -> the balls: +4 how many, +8 the balls */
+#define TABLE_FLIPPERS 0x132            /* -> the flippers, the same way */
+#define TABLE_PARTS 0x12A               /* -> everything on the table */
+#define TABLE_INPLAY 0x192              /* balls in play */
+#define TABLE_TILTED 0x1B2
 #define BALL_ON 0x05
 #define BALL_X  0x9F
 #define BALL_Y  0xA3
+#define BALL_Z  0xA7
+#define BALL_DY 0xBB                    /* where it goes, 1 long; y grows towards the player */
+#define FLIPPER_EDGE 0x7A               /* -> what the ball meets: its box (y most, y least, x least, x most) ... */
+#define EDGE_YMAX 0xED
+#define EDGE_YMIN 0xE9
+#define EDGE_XMIN 0xF1
+#define EDGE_XMAX 0xF5
+#define EDGE_ANGLE 0x49                 /* ... and its angle now */
+#define FLIPPER_PICTURE 0x76            /* the one of its pictures that is drawn */
+#define PLUNGER_PULL 0x66               /* how far it is pulled, up to ... */
+#define PLUNGER_MOST 0x7A
+#define PLUNGER_STEP 0x7E               /* what its timer adds each time */
+#define PLUNGER_AUTO 0x96               /* not the player's */
+/* The keys in use (F8 changes them). */
+#define K_LEFT    MEM32(OPERAND(0x412185u))
+#define K_RIGHT   MEM32(OPERAND(0x4121A7u))
+#define K_PLUNGER MEM32(OPERAND(0x4121EDu))
+#define K_BUMP_L  MEM32(OPERAND(0x41220Fu))
+#define K_BUMP_R  MEM32(OPERAND(0x41223Fu))
+#define K_BUMP_UP MEM32(OPERAND(0x41226Fu))
+/* Its routines: thiscall, no arguments. */
+#define FN_FLIPPER_DRAW 0x407CD0u
+#define FN_RENDER       0x41C820u
+#define FN_PLUNGER_MSG  0x418950u
+#define FN_NUDGE_ON     0x401160u       /* the mouse nudge (F8) takes the mouse, if it is switched on ... */
+#define FN_NUDGE_OFF    0x4010C0u       /* ... and gives it back */
+#define V_NUDGING       OPERAND(0x401162u)
 
 static int engine_ok(void) {
     if (!TABLE) return 1;
     return MEM16(0x422492u) == 0x052B && MEM8(0x411AEFu) == 0xA1 && MEM8(0x420FEEu) == 0xA1 &&
-           MEM16(0x42102Au) == 0xBF0F && MEM16(0x421023u) == 0xBF0F;
+           MEM16(0x42102Au) == 0xBF0F && MEM16(0x421023u) == 0xBF0F &&
+           MEM32(FN_FLIPPER_DRAW) == 0x418B5756 && MEM32(FN_RENDER) == 0xA11CEC83 && MEM8(FN_PLUNGER_MSG) == 0x83 &&
+           MEM16(FN_NUDGE_ON) == 0x3D83 && MEM16(FN_NUDGE_OFF) == 0x3D83 &&
+           MEM16(0x412183u) == 0x353B && MEM16(0x4121A5u) == 0x353B && MEM16(0x4121EBu) == 0x353B &&
+           MEM16(0x41220Du) == 0x353B && MEM16(0x41223Du) == 0x353B && MEM16(0x41226Du) == 0x353B;
 }
 
 static uint32_t table_ptr(void) { return MEM32(V_TABLE); }
@@ -73,13 +115,14 @@ static int score_now(void) {
     uint32_t t = table_ptr(), s = t ? MEM32(t + TABLE_SCORE) : 0;
     return s ? (int)MEM32(s) : -1;
 }
+/* The ith of one of the table's lists (TABLE_*); 0 past its end. */
+static uint32_t part(int list, uint32_t i) {
+    uint32_t t = table_ptr(), l = t ? MEM32(t + list) : 0;
+    return l && i < MEM32(l + 4) ? MEM32(l + 8 + 4 * i) : 0;
+}
 /* The first ball in play; 0 if there is none. */
 static uint32_t ball_now(void) {
-    uint32_t t = table_ptr(), l = t ? MEM32(t + TABLE_BALLS) : 0;
-    for (uint32_t i = 0; l && i < MEM32(l + 4); i++) {
-        uint32_t b = MEM32(l + 8 + 4 * i);
-        if (b && MEM8(b + BALL_ON)) return b;
-    }
+    for (uint32_t i = 0, b; (b = part(TABLE_BALLS, i)); i++) if (MEM8(b + BALL_ON)) return b;
     return 0;
 }
 
@@ -107,6 +150,12 @@ static double real_ms(void) {
 
 static void on_step(DWORD now);
 static void idle(void);
+static void remember(void);
+static void screen_present(void);
+static void keys_now(void);
+static int picture_due(double now);
+static int g_classic;                    /* --classic: as it was in 1996, none of our extras */
+static double g_due;                     /* when the last step was due (real ms) */
 
 static DWORD WINAPI ft_timeGetTime(void) {
     DWORD last = TABLE && GetCurrentThreadId() == g_main_thread ? MEM32(V_LAST) : 0;
@@ -117,18 +166,23 @@ static DWORD WINAPI ft_timeGetTime(void) {
     if (!g_fast) {
         double due = g_epoch + (double)(now - 1000), t;
         while ((t = real_ms()) < due) {
-            if (due - t > 1.5) Sleep(1);
+            if (due - t > 1 && picture_due(t)) screen_present();
+            else if (due - t > 1.5) Sleep(1);
             else YieldProcessor();
         }
+        g_due = due;
         g_late_ms = t - due;
         if (t - due > LATE_MS) {
             if (InterlockedIncrement(&g_dropped) <= 8) printf("[stall] %.0f ms at %.2f s of game time\n", t - due, (now - g_loop0) / 1000.0);
+            g_due = t;
             g_epoch += t - due;
             g_lost_ms += t - due;
         }
         if (!g_real0) g_real0 = t;
         g_real1 = t;
+        if (!g_classic) keys_now();
     }
+    remember();
     InterlockedIncrement(&g_steps);
     on_step(now);
     return now;
@@ -147,7 +201,7 @@ static uint32_t g_pal[256];
 static volatile LONG g_dirty;
 static WNDPROC g_game_proc;
 static HMENU g_menu;
-static int g_present_ms = 8;             /* --present MS: the least time between pictures */
+static int g_present_ms;                 /* --present MS: the least time between pictures (0: a refresh, or 8 ms) */
 static double g_presented_at;
 static volatile LONG g_presents;
 
@@ -202,26 +256,221 @@ static LRESULT CALLBACK game_side(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return CallWindowProcA(g_game_proc, h, m, wp, lp);
 }
 
+/* ---- smoother motion --------------------------------------------------------
+ * The game moves the ball 125 times a second. A picture shows the moment one
+ * step before now: the balls and the flippers between where the last two steps
+ * left them, at the time the picture is for. They are put there, drawn by the
+ * game's own routines, and put back, so the steps never see it (the checks
+ * compare the ball's path with and without). The game itself redraws one
+ * flipper a step, in turn; here both are up to date in every picture. */
+#define ID_SMOOTH 0x7001
+static int g_smooth = 1;
+static struct { uint32_t it; float x, y; } g_was[32], g_fwas[8];
+static LONG g_drawn_step = -1;
+static float g_shown_x, g_shown_y;       /* --pictures FILE.csv: where each picture drew the first ball */
+static FILE* g_pictures;
+
+static void remember(void) {             /* before each step */
+    uint32_t p;
+    if (!g_smooth || !g_wnd) return;
+    for (uint32_t i = 0; i < 32; i++) {
+        p = part(TABLE_BALLS, i);
+        g_was[i].it = p && MEM8(p + BALL_ON) ? p : 0;
+        if (g_was[i].it) g_was[i].x = MEMF(p + BALL_X), g_was[i].y = MEMF(p + BALL_Y);
+    }
+    for (uint32_t i = 0; i < 8; i++)
+        if ((g_fwas[i].it = part(TABLE_FLIPPERS, i))) g_fwas[i].x = MEMF(MEM32(g_fwas[i].it + FLIPPER_EDGE) + EDGE_ANGLE);
+}
+
+static void call_this(uint32_t fn, uint32_t it) {
+    mach_enter();                        /* this thread's registers are in the globals only inside it */
+    g_ecx = it;
+    native32_call_guest(fn, 0, NULL);
+    mach_leave();
+}
+
+static void between(void) {
+    static double shown = 1;
+    uint32_t p;
+    double a = g_fast ? 1 : (real_ms() - g_due) / g_step_ms;
+    a = a < 0 ? 0 : a > 1 ? 1 : a;
+    if (!g_smooth || !g_loop0 || (a == 1 && shown == 1 && g_drawn_step == g_steps)) return;
+    shown = a;
+    g_drawn_step = g_steps;
+    for (uint32_t i = 0; i < 32 && (p = part(TABLE_BALLS, i)); i++) {
+        if (!MEM8(p + BALL_ON)) continue;
+        float x = MEMF(p + BALL_X), y = MEMF(p + BALL_Y), z = MEMF(p + BALL_Z);
+        float dx = x - g_was[i].x, dy = y - g_was[i].y;
+        if (g_was[i].it == p && dx * dx + dy * dy < 1)      /* further: it was put there (a new ball, a hole) */
+            MEMF(p + BALL_X) = (float)(g_was[i].x + dx * a), MEMF(p + BALL_Y) = (float)(g_was[i].y + dy * a);
+        if (!i) g_shown_x = MEMF(p + BALL_X), g_shown_y = MEMF(p + BALL_Y);
+        call_this(MEM32(MEM32(p) + 0x20), p);
+        MEMF(p + BALL_X) = x, MEMF(p + BALL_Y) = y, MEMF(p + BALL_Z) = z;
+    }
+    for (uint32_t i = 0; i < 8 && (p = part(TABLE_FLIPPERS, i)); i++) {
+        uint32_t e = MEM32(p + FLIPPER_EDGE);
+        float now = MEMF(e + EDGE_ANGLE);
+        if (g_fwas[i].it == p) MEMF(e + EDGE_ANGLE) = (float)(g_fwas[i].x + (now - g_fwas[i].x) * a);
+        call_this(FN_FLIPPER_DRAW, p);
+        MEMF(e + EDGE_ANGLE) = now;
+    }
+    call_this(FN_RENDER, 0);
+}
+
+/* Smooth: one picture a refresh, handed over just before it (a picture made
+ * early only waits, and Present would hold the steps up). */
+static double g_next_picture, g_draw_ms = 1;
+static int picture_due(double now) {
+    return g_wnd && g_loop0 && g_smooth && !g_classic && now >= g_next_picture;
+}
+static void next_picture(void) {
+    DWM_TIMING_INFO ti = { sizeof ti };
+    double now = real_ms(), period = g_present_ms ? g_present_ms : 8, vb = g_next_picture, lead = 0;
+    if (!g_present_ms && SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti)) && ti.qpcRefreshPeriod) {
+        period = (double)ti.qpcRefreshPeriod * 1000 / g_qpf;
+        vb = (double)((LONGLONG)ti.qpcVBlank - g_t0) * 1000 / g_qpf;
+        lead = g_draw_ms + 1.5 < period * 0.75 ? g_draw_ms + 1.5 : period * 0.75;
+    }
+    g_next_picture = vb - lead + period * ceil((now + period / 2 - (vb - lead)) / period);
+}
+
+static void latency_drawn(void), latency_step(void);
+
 static void screen_present(void) {
     static int full = -1;
     double now = real_ms();
-    if (!g_wnd || !IsWindowVisible(g_wnd) || now - g_presented_at < g_present_ms) return;
+    if (!g_wnd || !IsWindowVisible(g_wnd)) return;
+    if (g_smooth && g_loop0 ? now < g_next_picture : now - g_presented_at < (g_present_ms ? g_present_ms : 8)) return;
     /* Behind the clock (or --fast): the steps come first, down to 10 pictures a second. */
     if ((g_fast || g_late_ms > g_step_ms) && now - g_presented_at < 100) return;
     screen_palette();
-    if (!InterlockedExchange(&g_dirty, 0)) return;
+    between();
+    if (!InterlockedExchange(&g_dirty, 0)) { next_picture(); return; }
     g_presented_at = now;
+    if (g_pictures) {
+        uint32_t p = g_loop0 ? part(TABLE_BALLS, 0) : 0;
+        if (p && !g_smooth) g_shown_x = MEMF(p + BALL_X), g_shown_y = MEMF(p + BALL_Y);
+        fprintf(g_pictures, "%.3f,%.6g,%.6g\n", now - g_epoch + 1000 - g_loop0, p ? g_shown_x : 0, p ? g_shown_y : 0);
+    }
     GdiFlush();
     InterlockedIncrement(&g_presents);
     present_frame f = { g_px, frame_w(), frame_h(), 8, MAX_W, g_pal, 0, 0 };
     int first = !g_game_proc;
     present_show(g_wnd, &f);
-    if (first) g_game_proc = (WNDPROC)present_swap_game_proc((void*)game_side);
-    if (full != g_present.fullscreen) {   /* no menu bar in full screen */
+    latency_drawn();
+    double took = real_ms() - now;
+    g_draw_ms += ((took < 12 ? took : 12) - g_draw_ms) / 16;
+    next_picture();
+    if (first) {
+        g_game_proc = (WNDPROC)present_swap_game_proc((void*)game_side);
+        if (g_classic) {                  /* the window as large as the table, as it was */
+            RECT r = { 0, 0, f.w, f.h }, at;
+            GetWindowRect(g_wnd, &at);
+            AdjustWindowRect(&r, GetWindowLongA(g_wnd, GWL_STYLE), TRUE);
+            SetWindowPos(g_wnd, NULL, at.left, at.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOMOVE);
+        }
+    }
+    if (full != g_present.fullscreen) {   /* no menu bar in full screen: it is in the settings menu then */
         full = g_present.fullscreen;
         if (!g_menu) g_menu = GetMenu(g_wnd);
         SetMenu(g_wnd, full ? NULL : g_menu);
         InterlockedExchange(&g_dirty, 1);
+    }
+}
+
+/* ---- the settings menu's own part: smooth motion, and the game's menu bar --- */
+static void menu_copy(HMENU to, HMENU from) {
+    for (int i = 0, n = GetMenuItemCount(from); i < n; i++) {
+        char text[128] = "";
+        HMENU sub = GetSubMenu(from, i);
+        UINT st = GetMenuState(from, i, MF_BYPOSITION), id = GetMenuItemID(from, i);
+        GetMenuStringA(from, i, text, sizeof text, MF_BYPOSITION);
+        if (sub) {
+            HMENU mine = CreatePopupMenu();
+            menu_copy(mine, sub);
+            AppendMenuA(to, MF_POPUP, (UINT_PTR)mine, text);
+        } else if (st & MF_SEPARATOR) AppendMenuA(to, MF_SEPARATOR, 0, NULL);
+        else AppendMenuA(to, MF_STRING | (st & (MF_CHECKED | MF_GRAYED | MF_DISABLED)), id, text);
+    }
+}
+static void game_menu(void* m) {
+    AppendMenuA(m, MF_STRING | (g_smooth ? MF_CHECKED : 0), ID_SMOOTH, "Smooth motion");
+    if (!g_menu) g_menu = GetMenu(g_wnd);
+    if (!g_menu) return;
+    AppendMenuA(m, MF_SEPARATOR, 0, NULL);
+    SendMessageA(g_wnd, WM_INITMENU, (WPARAM)g_menu, 0);
+    menu_copy(m, g_menu);
+}
+static void game_command(int id) {
+    if (id == ID_SMOOTH) {
+        g_smooth ^= 1;
+        g_next_picture = 0;
+        present_ini_set_int("display", "smooth", g_smooth);
+    } else PostMessageA(g_wnd, WM_COMMAND, id, 0);
+}
+
+/* ---- the pad ----------------------------------------------------------------
+ * controller.ini (present/pad.c) gives its inputs a key, or JOY1 to JOY6: the
+ * game's six controls, whatever keys F8 has given them, straight into the next
+ * step. A bump by the pad is a tap: the game counts how long its key is held,
+ * and a quarter of a second is a tilt, which a stick is hard not to do. The
+ * plunger can also be pulled by a stick, as far as the stick goes: the game
+ * keeps how far it is pulled as a number, which its key only counts up. */
+static const char k_pad[] =
+    "; Full Tilt! - what each input of an Xbox controller does. A key (Z, F3, UPARROW...), NONE, or\n"
+    "; JOY1 left flipper, JOY2 right flipper, JOY3 plunger (held, let go),\n"
+    "; JOY4, JOY5, JOY6 bump the table from the left, the right, below\n"
+    "lt = JOY1\nlb = JOY1\nrt = JOY2\nrb = JOY2\n"
+    "a = JOY3            ; the right stick pulls the plunger too (FullTilt.ini, [pad] plunger=right_stick, left_stick or none)\n"
+    "stick_left = JOY5\nstick_right = JOY4\nstick_up = JOY6\n"
+    "dpad_left = JOY5\ndpad_right = JOY4\ndpad_up = JOY6\n"
+    "start = F3          ; pause\nback = F2           ; new game\n"
+    "trigger_press = 40  ; of 255: how far a trigger is a press\n";
+#define BUMP_MS 100
+static int g_plunger_stick;              /* 0 none, 1 left, 2 right */
+static volatile LONG g_pull, g_pad_down; /* the stick, 0..1000; the JOYs held, a bit each */
+static void key(int vk, int down);
+
+static void pad_sticks(const present_pad* p, unsigned buttons) {   /* on the pad's thread */
+    float y = g_plunger_stick == 1 ? p->ly : g_plunger_stick == 2 ? p->ry : 0;
+    InterlockedExchange(&g_pull, y < 0.15f ? 0 : (LONG)((y - 0.15f) / 0.85f * 1000));
+    InterlockedExchange(&g_pad_down, (LONG)buttons);
+}
+
+static void pad_step(int ms) {
+    static int held[6], since[6], was;   /* the key it pressed, 0 none */
+    int vk[6] = { (int)K_LEFT, (int)K_RIGHT, (int)K_PLUNGER, (int)K_BUMP_L, (int)K_BUMP_R, (int)K_BUMP_UP }, now = g_pad_down;
+    for (int k = 0; k < 6; k++) {
+        int on = now >> k & 1;
+        if (held[k] && (k < 3 ? !on : ms - since[k] >= BUMP_MS)) key(held[k], 0), held[k] = 0;
+        else if (!held[k] && on && !(was >> k & 1)) key(held[k] = vk[k], 1), since[k] = ms;
+    }
+    was = now;
+}
+
+static void plunger_step(void) {
+    enum { PAST = 10 };                  /* steps: the pull it is let go from; a stick takes some to spring back */
+    static LONG past[PAST];
+    static int n, pulling;
+    LONG now = g_pull, most = now;
+    if (!now && !pulling) return;
+    uint32_t p;
+    for (uint32_t i = 0; ; i++) {
+        if (!(p = part(TABLE_PARTS, i))) return;
+        if (MEM32(MEM32(p) + 4) == FN_PLUNGER_MSG && !MEM32(p + PLUNGER_AUTO)) break;
+    }
+    if (!pulling) { pulling = 1; memset(past, 0, sizeof past); key(K_PLUNGER, 1); }
+    past[n++ % PAST] = now;
+    for (int i = 0; i < PAST; i++) if (past[i] > most) most = past[i];
+    float full = MEMF(p + PLUNGER_MOST) * 0.999f;   /* at the end its timer stops, and it would not follow back */
+    if (now) {
+        float pull = full * now / 1000 - MEMF(p + PLUNGER_STEP);
+        MEMF(p + PLUNGER_PULL) = pull > 0 ? pull : 0;
+    } else {
+        MEMF(p + PLUNGER_PULL) = full * most / 1000;
+        printf("[plunger] let go at %ld of 1000\n", most);
+        key(K_PLUNGER, 0);
+        pulling = 0;
     }
 }
 
@@ -320,11 +569,24 @@ static HWND WINAPI ft_FindWindowA(LPCSTR cls, LPCSTR name) {
     if (cls && !strcmp(cls, "Shell_TrayWnd")) return NULL;   /* the taskbar's place is the presenter's to mind */
     return FindWindowA(cls, name);
 }
+/* The mouse nudge keeps the pointer at a point of the table: where the window shows it. */
+static BOOL WINAPI ft_ClientToScreen(HWND h, LPPOINT p) {
+    if (ours(h) && g_game_proc) {
+        present_frame f = { g_px, frame_w(), frame_h(), 8, MAX_W, g_pal, 0, 0 };
+        present_rect r;
+        int cw, ch;
+        present_client(&cw, &ch);
+        present_fit(cw, ch, &f, g_present.scale, &r);
+        p->x = r.left + (2 * p->x + 1) * (r.right - r.left) / (2 * f.w);
+        p->y = r.top + (2 * p->y + 1) * (r.bottom - r.top) / (2 * f.h);
+    }
+    return ClientToScreen(h, p);
+}
 static BOOL WINAPI ft_SetMenu(HWND h, HMENU m) { return ours(h) && g_game_proc ? TRUE : SetMenu(h, m); }
 
 static BOOL WINAPI ft_PeekMessageA(LPMSG m, HWND h, UINT lo, UINT hi, UINT flags) {
     for (;;) {
-        if (TABLE) screen_present();
+        if (TABLE) latency_step(), screen_present();
         BOOL r = PeekMessageA(m, h, lo, hi, flags);
         if (!r && TABLE) idle();
         if (!r || !(flags & PM_REMOVE) || !TABLE || !present_takes_message(m)) return r;
@@ -335,12 +597,26 @@ static BOOL WINAPI ft_PeekMessageA(LPMSG m, HWND h, UINT lo, UINT hi, UINT flags
 static BOOL WINAPI ft_GetMessageA(LPMSG m, HWND h, UINT lo, UINT hi) {
     for (;;) {
         /* The game waits here while paused: its last picture is shown first. */
-        if (TABLE && g_wnd) { g_presented_at = 0; screen_present(); }
+        if (TABLE && g_wnd) { g_presented_at = g_next_picture = 0; screen_present(); }
         BOOL r = GetMessageA(m, h, lo, hi);
         if (r <= 0 || !TABLE || !present_takes_message(m)) return r;
         TranslateMessage(m);
         DispatchMessageA(m);
     }
+}
+
+/* The game empties its queue, waits for the step's time and takes the step: a
+ * key pressed in the wait would sit out that step. These go in at once. */
+static void keys_now(void) {
+    MSG m;
+    if (!g_game_proc || GetForegroundWindow() != g_wnd) return;
+    while (PeekMessageA(&m, g_wnd, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE)) {
+        uint32_t k = (uint32_t)m.wParam;
+        if ((m.message != WM_KEYDOWN && m.message != WM_KEYUP) ||
+            (k != K_LEFT && k != K_RIGHT && k != K_PLUNGER && k != K_BUMP_L && k != K_BUMP_R && k != K_BUMP_UP)) break;
+        if (PeekMessageA(&m, g_wnd, WM_KEYFIRST, WM_KEYLAST, PM_REMOVE)) DispatchMessageA(&m);
+    }
+    while (PeekMessageA(&m, g_wnd, WM_LBUTTONDOWN, WM_RBUTTONUP, PM_REMOVE)) DispatchMessageA(&m);
 }
 
 /* ---- the other programs -------------------------------------------------- */
@@ -387,7 +663,8 @@ static void report(void) {
     double s = (g_real1 - g_real0 - g_paused_ms) / 1000;
     printf("[physics] %ld steps of %d ms", g_steps, g_step_ms);
     if (s > 0) printf(" in %.2f s: %.3f a second", s, (g_steps - 1) / s);
-    printf("; %ld pictures, %ld stalls (%.0f ms), %ld music blocks; score %d\n", g_presents, g_dropped, g_lost_ms, g_midi_blocks, score_now());
+    printf(" [smooth %d, %s, full screen %d, classic %d]", g_smooth, present_scale_name(g_present.scale), g_present.fullscreen, g_classic);
+    printf("; %ld pictures, %ld stalls (%.0f ms), paused %.0f ms, %ld music blocks; score %d\n", g_presents, g_dropped, g_lost_ms, g_paused_ms, g_midi_blocks, score_now());
 }
 
 /* native32_hold_image's job ends what this process started when it exits, so
@@ -439,8 +716,8 @@ static MMRESULT WINAPI ft_midiStreamOut(HMIDISTRM h, LPMIDIHDR m, UINT n) {
  *   --until SCORE            the run ends when the score reaches SCORE
  * S is seconds of game time from the main loop's start; events go to the
  * window between two steps, so a run repeats exactly. */
-enum { EV_DOWN, EV_UP, EV_COMMAND, EV_SHOT, EV_CLICK };
-typedef struct { int kind, x; double at; const char* file; int done; } event_t;
+enum { EV_DOWN, EV_UP, EV_COMMAND, EV_SHOT, EV_CLICK, EV_MOUSE, EV_PAD, EV_MENU };
+typedef struct { int kind, x, y; short pad[7]; double at; const char* file; int done; } event_t;
 static event_t g_ev[512];
 static int g_nev, g_until;
 static double g_until_s;                 /* --seconds: end after this much game time */
@@ -452,6 +729,194 @@ static int add_event(int kind, const char* a) {
     if (g_nev >= 512 || sscanf(a, "%i@%lf", &x, &at) != 2) { fprintf(stderr, "bad script argument: %s\n", a); return 0; }
     g_ev[g_nev].kind = kind, g_ev[g_nev].x = x, g_ev[g_nev++].at = at;
     return 1;
+}
+
+/* --events: what the table says (its texts are read as they are shown), the
+ * balls in play, the tilt. */
+static int g_events;
+static double game_s(void) { return g_loop0 ? (double)(MEM32(V_LAST) - g_loop0) / 1000 : 0; }
+static int WINAPI ft_LoadStringA(HINSTANCE hi, UINT id, LPSTR to, int n) {
+    int r = LoadStringA(hi, id, to, n);
+    if (g_events && r > 0 && g_loop0) {
+        char line[256];
+        _snprintf(line, sizeof line - 1, "%s", to);
+        line[sizeof line - 1] = 0;
+        for (char* c = line; *c; c++) if (*c == '\n' || *c == '\r') *c = '/';
+        printf("[say] %.2f s, %d: %s\n", game_s(), score_now(), line);
+    }
+    return r;
+}
+static void events(void) {
+    static int balls = -1, tilt;
+    uint32_t t = table_ptr();
+    int on = 0;
+    for (uint32_t i = 0, b; (b = part(TABLE_BALLS, i)); i++) on += MEM8(b + BALL_ON) != 0;
+    if (on != balls) printf("[balls] %.2f s, %d: %d on the table, %u in play\n", game_s(), score_now(), on, MEM32(t + TABLE_INPLAY));
+    balls = on;
+    if ((int)MEM32(t + TABLE_TILTED) != tilt) printf("[tilt] %.2f s: %d\n", game_s(), tilt = MEM32(t + TABLE_TILTED));
+}
+
+/* --auto SEED: it plays by itself, for the checks. A ball in a flipper's reach
+ * and coming down gets a flip, somewhere in the reach; the plunger is pulled
+ * and let go every few seconds. It sees the balls, and has only the keys. */
+static unsigned g_auto;
+static int roll(int n) { g_auto = g_auto * 1103515245u + 12345u; return (int)((g_auto >> 16) % (unsigned)n); }
+static void autoplay(int ms) {
+    static int until[3], down[3], reach[2] = { 50, 50 }, played;
+    if ((int)MEM32(table_ptr() + TABLE_INPLAY) > 0) played = ms;
+    if (ms - played > 15000) played = ms, PostMessageA(g_wnd, WM_COMMAND, 0x65, 0);   /* the game is over: another */
+    int want[2] = { 0, 0 }, vk[3] = { (int)K_LEFT, (int)K_RIGHT, (int)K_PLUNGER };
+    for (uint32_t i = 0, p; (p = part(TABLE_FLIPPERS, i)); i++) {
+        uint32_t e = MEM32(p + FLIPPER_EDGE);
+        float x0 = MEMF(e + EDGE_XMIN), x1 = MEMF(e + EDGE_XMAX), y0 = MEMF(e + EDGE_YMIN), y1 = MEMF(e + EDGE_YMAX);
+        int side = x0 + x1 < 0;          /* x grows to the left */
+        for (uint32_t j = 0, b; (b = part(TABLE_BALLS, j)); j++) {
+            float x = MEMF(b + BALL_X), y = MEMF(b + BALL_Y);
+            if (MEM8(b + BALL_ON) && x > x0 && x < x1 && y < y1 && y > y0 + (y1 - y0) * reach[side] / 100 && MEMF(b + BALL_DY) > -0.1f)
+                want[side] = 1;
+        }
+    }
+    if (!roll(500)) want[roll(2)] = 1;    /* and one now and then: "Yes [Left] No [Right]" */
+    for (int k = 0; k < 3; k++) {
+        if (ms < until[k] || (k < 2 && !down[k] && !want[k])) continue;
+        down[k] ^= 1;
+        key(vk[k], down[k]);
+        until[k] = ms + (k == 2 ? down[k] ? 300 + roll(1500) : 1500 + roll(1500) : down[k] ? 100 + roll(200) : 60);
+        if (k < 2 && !down[k]) reach[k] = 10 + roll(60);
+    }
+}
+
+/* --latency N: how long a press of the left flipper's key takes. Another
+ * thread presses it N times, any time; seen here are the flipper's first move
+ * (a step), its first other picture drawn by the game (what the game itself
+ * would have put on the screen) and the first handed to the presenter. */
+static int g_latency, g_lat_pad;          /* --latency-pad N: with tools/fakepad.c's left trigger */
+static volatile LONG g_lat_at;           /* 0 nothing, 1 pressed, 2 moved, 3 drawn */
+static double g_lat_t0, g_lat[3][3];     /* move, drawn, presented: sum, least, most */
+static int g_lat_n;
+static float g_lat_rest;
+static uint32_t g_lat_picture;
+static uint32_t left_flipper(void) {
+    for (uint32_t i = 0, p; (p = part(TABLE_FLIPPERS, i)); i++) {
+        uint32_t e = MEM32(p + FLIPPER_EDGE);
+        if (MEMF(e + EDGE_XMIN) + MEMF(e + EDGE_XMAX) > 0) return p;
+    }
+    return 0;
+}
+/* Tests on a shared desktop: another program in front takes the keys, pauses
+ * this one and spoils its times. So no input is sent, and the run ends (5),
+ * unless the window in front is ours. Not in a hidden session or --headless:
+ * nothing is in front there. */
+static void ours_in_front(void) {
+    char name[64] = "";
+    DWORD pid = 0;
+    HWND w = GetForegroundWindow();
+    if (g_headless || g_fast || !w) return;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid == GetCurrentProcessId()) return;
+    GetWindowTextA(w, name, sizeof name);
+    printf("[front] step %ld: \"%s\" is in front, not this window: the run is void\n", g_steps, name);
+    fflush(NULL);
+    TerminateProcess(GetCurrentProcess(), 5);
+}
+static void lat_note(int k) {
+    double ms = real_ms() - g_lat_t0, *l = g_lat[k];
+    l[0] += ms;
+    if (!g_lat_n || ms < l[1]) l[1] = ms;
+    if (ms > l[2]) l[2] = ms;
+}
+static void pad_set(const short* v);
+static DWORD WINAPI latency_thread(LPVOID unused) {
+    (void)unused;
+    while (!g_loop0) Sleep(50);
+    Sleep(3000);
+    for (int i = 0; i < g_latency; i++) {
+        uint32_t p = left_flipper();
+        LARGE_INTEGER q;
+        QueryPerformanceCounter(&q);
+        for (double t = real_ms() + (q.QuadPart % 8000) / 1000.0; real_ms() < t; ) ;
+        g_lat_rest = MEMF(MEM32(p + FLIPPER_EDGE) + EDGE_ANGLE);
+        g_lat_picture = MEM32(p + FLIPPER_PICTURE);
+        ours_in_front();
+        g_lat_t0 = real_ms();
+        InterlockedExchange(&g_lat_at, 1);
+        if (g_lat_pad) pad_set((const short[7]){ 0, 255 });
+        else PostMessageA(g_wnd, WM_KEYDOWN, K_LEFT, 1);
+        Sleep(200);
+        if (g_lat_pad) pad_set((const short[7]){ 0 });
+        else PostMessageA(g_wnd, WM_KEYUP, K_LEFT, 0xC0000001);
+        Sleep(400);
+    }
+    static const char* const what[3] = { "moves", "drawn by the game", "with the presenter" };
+    for (int k = 0; k < 3; k++)
+        printf("[latency] %-18s %5.1f ms (%.1f to %.1f), %d presses\n", what[k], g_lat[k][0] / (g_lat_n ? g_lat_n : 1), g_lat[k][1], g_lat[k][2], g_lat_n);
+    printf("[latency] a picture took %.1f ms to draw and hand over\n", g_draw_ms);
+    return 0;
+}
+static void latency_step(void) {         /* after a step */
+    uint32_t p = g_lat_at ? left_flipper() : 0;
+    if (!p) return;
+    if (g_lat_at == 1 && MEMF(MEM32(p + FLIPPER_EDGE) + EDGE_ANGLE) != g_lat_rest) lat_note(0), g_lat_at = 2;
+    if (g_lat_at == 2 && MEM32(p + FLIPPER_PICTURE) != g_lat_picture) lat_note(1), g_lat_at = 3;
+}
+static void latency_drawn(void) {        /* a picture was handed over */
+    latency_step();
+    if (g_lat_at == 3) lat_note(2), g_lat_n++, g_lat_at = 0;
+}
+
+/* --pad B,LT,RT,LX,LY,RX,RY@S: the controller of tools/fakepad.c, as XInput has it. */
+typedef struct { WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } fake_pad_t;
+static void pad_set(const short* v) {
+    HMODULE x = LoadLibraryA("xinput1_4.dll");
+    volatile fake_pad_t* p = x ? (void*)GetProcAddress(x, "fake_pad") : NULL;
+    if (!p) { printf("[pad] no tools/fakepad.c here\n"); return; }
+    p->buttons = (WORD)v[0], p->lt = (BYTE)v[1], p->rt = (BYTE)v[2], p->lx = v[3], p->ly = v[4], p->rx = v[5], p->ry = v[6];
+}
+
+/* --menu ID@S: the settings menu (F10), as a player gets to it: its items into
+ * the log, then the arrow keys down to the one with this ID, and Enter. */
+static int menu_find(HMENU m, UINT id, int depth, char* keys) {
+    int found = 0;
+    for (int i = 0, at = 0, n = GetMenuItemCount(m); i < n; i++) {
+        char text[128] = "";
+        UINT st = GetMenuState(m, i, MF_BYPOSITION);
+        HMENU sub = GetSubMenu(m, i);
+        GetMenuStringA(m, i, text, sizeof text, MF_BYPOSITION);
+        if (!sub && (st & MF_SEPARATOR)) continue;
+        printf("[menu] %*s%s%s%s\n", depth * 4, "", st & MF_CHECKED && !sub ? "* " : "", text, sub ? " >" : "");
+        char mine[64] = "";
+        int hit = sub ? menu_find(sub, id, depth + 1, mine) : GetMenuItemID(m, i) == id;
+        if (hit && !found) {
+            found = 1;
+            for (int k = 0; k < at + (depth == 0); k++) strcat(keys, "D");
+            strcat(keys, sub ? "R" : "E");
+            strcat(keys, mine);
+        }
+        at++;
+    }
+    return found;
+}
+static DWORD WINAPI menu_script(LPVOID id) {
+    HWND w = NULL;
+    HMENU m = NULL;
+    char keys[128] = "";
+    PostMessageA(g_wnd, WM_SYSKEYDOWN, VK_F10, 1);
+    for (int i = 0; i < 40 && !m; i++) {
+        Sleep(50);
+        DWORD pid = 0;
+        w = FindWindowA("#32768", NULL);
+        if (w) GetWindowThreadProcessId(w, &pid);
+        if (pid == GetCurrentProcessId()) m = (HMENU)SendMessageA(w, 0x01E1 /* MN_GETHMENU */, 0, 0);
+    }
+    if (!m) { printf("[menu] it did not open\n"); return 0; }
+    int hit = menu_find(m, (UINT)(UINT_PTR)id, 0, keys);
+    printf("[menu] %u: %s\n", (UINT)(UINT_PTR)id, hit ? keys : "not there");
+    if (!hit) strcpy(keys, "X");
+    for (char* k = keys; *k; k++) {
+        PostMessageA(g_wnd, WM_KEYDOWN, *k == 'D' ? VK_DOWN : *k == 'R' ? VK_RIGHT : *k == 'E' ? VK_RETURN : VK_ESCAPE, 1);
+        Sleep(60);
+    }
+    return 0;
 }
 
 /* A slow disk must not hold the physics up: a thread of its own writes it. */
@@ -596,6 +1061,7 @@ static DWORD WINAPI launcher_script(LPVOID unused) {
 /* --dialogs FILE.bmp: a table's dialogs hold its loop, and so the script. Take
  * a picture of each (the last one stays) and press its first button. */
 static const char* g_dialogs;
+static int g_set[16][2], g_nset;         /* --set ID=N: a list's Nth entry picked, a box ticked (once) */
 static DWORD WINAPI dialog_script(LPVOID unused) {
     (void)unused;
     for (;;) {
@@ -608,6 +1074,26 @@ static DWORD WINAPI dialog_script(LPVOID unused) {
             HWND dlg = g_tree[i];
             GetWindowTextA(dlg, text, sizeof text);
             printf("[dialog] \"%s\"\n", text);
+            for (int k = 0; k < g_nset; k++) {
+                HWND c = GetDlgItem(dlg, g_set[k][0]);
+                char kind[16] = "", now[64] = "";
+                if (!c || g_set[k][1] < 0) continue;
+                GetClassNameA(c, kind, sizeof kind);
+                if (!strcmp(kind, "ComboBox")) {
+                    SendMessageA(c, CB_SETCURSEL, g_set[k][1], 0);
+                    SendMessageA(dlg, WM_COMMAND, MAKEWPARAM(g_set[k][0], CBN_SELCHANGE), (LPARAM)c);
+                    SendMessageA(c, WM_GETTEXT, sizeof now, (LPARAM)now);
+                } else if ((SendMessageA(c, BM_GETCHECK, 0, 0) == BST_CHECKED) != g_set[k][1]) SendMessageA(c, BM_CLICK, 0, 0);
+                printf("[dialog] %d set to %d %s\n", g_set[k][0], g_set[k][1], now);
+                g_set[k][1] = -1;
+            }
+            for (HWND e = NULL; (e = FindWindowExA(dlg, e, "Edit", NULL)); )   /* a name for the high scores */
+                if (IsWindowVisible(e) && IsWindowEnabled(e) && !(GetWindowLongA(e, GWL_STYLE) & ES_READONLY)) SetWindowTextA(e, "Tester");
+            RECT r;
+            CURSORINFO ci = { sizeof ci };
+            GetWindowRect(dlg, &r); GetCursorInfo(&ci);
+            HWND top = WindowFromPoint((POINT){ (r.left + r.right) / 2, (r.top + r.bottom) / 2 });
+            printf("[dialog] %s, pointer %s\n", top == dlg || IsChild(dlg, top) ? "on top" : "COVERED", ci.flags & CURSOR_SHOWING ? "shown" : "hidden");
             launcher_shot(g_dialogs);
             HWND ok = FindWindowExA(dlg, NULL, "Button", NULL);    /* its id is the game's own */
             PostMessageA(dlg, WM_COMMAND, GetDlgCtrlID(ok), (LPARAM)ok);
@@ -635,7 +1121,11 @@ static void script(double s) {
     for (int i = 0; i < g_nev; i++) {
         if (g_ev[i].done || g_ev[i].at > s) continue;
         g_ev[i].done = 1;
+        if (g_ev[i].kind != EV_SHOT) ours_in_front();
         if (g_ev[i].kind == EV_SHOT) shot(g_ev[i].file);
+        else if (g_ev[i].kind == EV_MOUSE) mouse_event(MOUSEEVENTF_MOVE, g_ev[i].x, g_ev[i].y, 0, 0);
+        else if (g_ev[i].kind == EV_PAD) pad_set(g_ev[i].pad);
+        else if (g_ev[i].kind == EV_MENU) CloseHandle(CreateThread(NULL, 0, menu_script, (LPVOID)(UINT_PTR)g_ev[i].x, 0, NULL));
         else if (g_ev[i].kind == EV_COMMAND) PostMessageA(g_wnd, WM_COMMAND, g_ev[i].x, 0);
         else key(g_ev[i].x, g_ev[i].kind == EV_DOWN);
     }
@@ -664,7 +1154,15 @@ static void on_step(DWORD now) {
     }
     double s = (now - g_loop0) / 1000.0;
     script(s + g_paused_ms / 1000);
+    if (g_auto) autoplay((int)(now - g_loop0));
+    if (g_events) events();
+    pad_step((int)(now - g_loop0));
+    if (g_plunger_stick) plunger_step();
+    /* The game's mouse nudge is for its own full screen; ours is the presenter's. */
+    if (g_present.fullscreen ? !MEM32(V_NUDGING) && GetForegroundWindow() == g_wnd : MEM32(V_NUDGING) != 0)
+        call_this(g_present.fullscreen ? FN_NUDGE_ON : FN_NUDGE_OFF, 0);
     uint32_t b = ball_now();
+    if (g_nev || g_latency) ours_in_front();
     if (g_trace)
         fprintf(g_trace, "%ld,%.3f,%.6g,%.6g,%d\n", g_steps, s, b ? *(float*)(uintptr_t)(b + BALL_X) : 0,
                 b ? *(float*)(uintptr_t)(b + BALL_Y) : 0, score_now());
@@ -749,8 +1247,10 @@ static void registry_make(const char* file) {
 static int usage(int rc) {
     printf("usage: " PROG_NAME " --run [--game game] [--registry FILE] [--headless] [--watchdog S] [--step MS] [--guest the game's own arguments]\n"
            "       [--scale NAME] [--look natural|vivid] [--fullscreen] [--windowed] [--vsync 0|1]\n"
-           "       [--down VK@S] [--up VK@S] [--key VK@S] [--command ID@S] [--shot S FILE.bmp] [--trace FILE.csv]\n"
-           "       [--seconds S] [--until SCORE] [--present MS] [--fast] [--silent-midi] [--native-trace] [--callbacks]\n");
+           "       [--down VK@S] [--up VK@S] [--key VK@S] [--command ID@S] [--shot S FILE.bmp] [--trace FILE.csv] [--pictures FILE.csv]\n"
+           "       [--seconds S] [--until SCORE] [--present MS] [--fast] [--classic] [--smooth 0|1]\n"
+           "       [--auto SEED] [--events] [--latency N] [--latency-pad N]\n"
+           "       [--pad B,LT,RT,LX,LY,RX,RY@S] [--mouse DX,DY@S] [--menu ID@S] [--dialogs FILE.bmp] [--set ID=N] [--silent-midi] [--native-trace] [--callbacks]\n");
     recomp_trace_help();
     return rc;
 }
@@ -769,6 +1269,7 @@ static int host_main(int argc, char** argv) {
         if (!strcmp(argv[i], "--headless") && (rc = native32_headless()) >= 0) return rc;
     }
     present_load_settings();
+    g_smooth = present_ini_int("display", "smooth", 1) != 0;
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
         int more = i + 1 < argc, n = recomp_trace_arg(argc, argv, i);
@@ -788,6 +1289,33 @@ static int host_main(int argc, char** argv) {
         }
         else if (!strcmp(a, "--step") && more) { g_step_ms = atoi(argv[++i]); if (g_step_ms < 1 || g_step_ms > 100) return usage(1); }
         else if (!strcmp(a, "--present") && more) g_present_ms = atoi(argv[++i]);
+        else if (!strcmp(a, "--classic")) {
+            g_classic = 1, g_smooth = 0, present_pad_on = 0;
+            g_present.scale = PRESENT_INTEGER, g_present.look = 0, g_present.fullscreen = 0;
+            strcat(g_host_args, " --classic");
+        }
+        else if (!strcmp(a, "--smooth") && more) g_smooth = atoi(argv[++i]) != 0;
+        else if (!strcmp(a, "--auto") && more) g_auto = strtoul(argv[++i], NULL, 0) * 2 + 1;
+        else if (!strcmp(a, "--events")) g_events = 1;
+        else if ((!strcmp(a, "--latency") || !strcmp(a, "--latency-pad")) && more) g_lat_pad = a[9] != 0, g_latency = atoi(argv[++i]);
+        else if (!strcmp(a, "--mouse") && more && g_nev < 512) {
+            event_t* e = &g_ev[g_nev++];
+            e->kind = EV_MOUSE;
+            if (sscanf(argv[++i], "%i,%i@%lf", &e->x, &e->y, &e->at) != 3) return usage(1);
+        }
+        else if (!strcmp(a, "--pad") && more && g_nev < 512) {
+            event_t* e = &g_ev[g_nev++];
+            short* v = e->pad;
+            int b;
+            e->kind = EV_PAD;
+            if (sscanf(argv[++i], "%i,%hi,%hi,%hi,%hi,%hi,%hi@%lf", &b, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6, &e->at) != 8) return usage(1);
+            v[0] = (short)b;
+        }
+        else if (!strcmp(a, "--menu") && more) { if (!add_event(EV_MENU, argv[++i])) return 1; }
+        else if (!strcmp(a, "--set") && more && g_nset < 16) {
+            if (sscanf(argv[++i], "%i=%i", &g_set[g_nset][0], &g_set[g_nset][1]) != 2) return usage(1);
+            g_nset++;
+        }
         else if (!strcmp(a, "--no-sound")) g_no_sound = 1;
         else if (!strcmp(a, "--fast")) g_fast = 1;
         else if (!strcmp(a, "--silent-midi")) g_silent_midi = 1;
@@ -807,6 +1335,9 @@ static int host_main(int argc, char** argv) {
             g_ev[g_nev].kind = EV_SHOT, g_ev[g_nev].at = atof(argv[i + 1]), g_ev[g_nev++].file = _strdup(full);
             i += 2;
         }
+        else if (!strcmp(a, "--pictures") && more) {
+            if (!(g_pictures = fopen(argv[++i], "w"))) { fprintf(stderr, "cannot write %s\n", argv[i]); return 1; }
+        }
         else if (!strcmp(a, "--trace") && more) {
             if (!(g_trace = fopen(argv[++i], "w"))) { fprintf(stderr, "cannot write %s\n", argv[i]); return 1; }
             setvbuf(g_trace, NULL, _IOFBF, 4 << 20);   /* no disk write in a step (some 100,000 of them) */
@@ -818,7 +1349,7 @@ static int host_main(int argc, char** argv) {
         else if (!strcmp(a, "--callbacks")) native32_trace_callbacks = 1;
         else return usage(strcmp(a, "--help") && strcmp(a, "-h"));
     }
-    g_scripted = g_nev > 0;
+    g_scripted = g_nev > 0 || g_auto;
     QueryPerformanceFrequency(&q);
     g_qpf = q.QuadPart;
     QueryPerformanceCounter(&q);
@@ -846,7 +1377,8 @@ static int host_main(int argc, char** argv) {
         { "InvalidateRect", (void*)ft_InvalidateRect }, { "StretchDIBits", (void*)ft_StretchDIBits },
         { "MoveWindow", (void*)ft_MoveWindow }, { "SetWindowPos", (void*)ft_SetWindowPos },
         { "GetClientRect", (void*)ft_GetClientRect }, { "GetWindowRect", (void*)ft_GetWindowRect },
-        { "GetSystemMetrics", (void*)ft_GetSystemMetrics }, { "SetMenu", (void*)ft_SetMenu },
+        { "GetSystemMetrics", (void*)ft_GetSystemMetrics }, { "ClientToScreen", (void*)ft_ClientToScreen },
+        { "LoadStringA", (void*)ft_LoadStringA }, { "SetMenu", (void*)ft_SetMenu },
         { "ChangeDisplaySettingsA", (void*)ft_ChangeDisplaySettingsA },
         { "PeekMessageA", (void*)ft_PeekMessageA }, { "GetMessageA", (void*)ft_GetMessageA },
         { "midiStreamOpen", (void*)ft_midiStreamOpen }, { "midiStreamOut", (void*)ft_midiStreamOut },
@@ -872,6 +1404,15 @@ static int host_main(int argc, char** argv) {
     if (!SetCurrentDirectoryA(g_prog_dir)) { fprintf(stderr, "cannot enter %s\n", g_prog_dir); return 1; }
     if (g_watchdog_s) CloseHandle(CreateThread(NULL, 0, watchdog, NULL, 0, NULL));
     script_sort();
+    if (g_latency) CloseHandle(CreateThread(NULL, 0, latency_thread, NULL, 0, NULL));
+    if (TABLE) {
+        char st[16];
+        present_ini_get("pad", "plunger", "right_stick", st, sizeof st);
+        g_plunger_stick = !strcmp(st, "right_stick") ? 2 : !strcmp(st, "left_stick") ? 1 : 0;
+        present_pad_joystick = pad_sticks;
+        present_pad_ms = 2;
+        present_pad_keys(k_pad);
+    }
     if (g_dialogs) CloseHandle(CreateThread(NULL, 0, dialog_script, NULL, 0, NULL));
     if (!TABLE && g_nev) CloseHandle(CreateThread(NULL, 0, launcher_script, NULL, 0, NULL));
     if (!native32_attach_imports(EXE_BASE)) return 1;

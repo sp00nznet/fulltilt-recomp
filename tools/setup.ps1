@@ -111,7 +111,8 @@ if (-not (Test-Path (Join-Path $Toolkit 'tools\lift\lift32.py'))) {
 # each found by a line it adds.
 $need = @(@('the multi-module loader (modules32)', 'runtime\native32\modules32.c', 'native32_modules_map'),
           @('the presenter (runtime/present)', 'cmake\pcrecomp_present.cmake', 'pcrecomp_present'),
-          @('the Windows 95 REG_SZ rule', 'runtime\native32\reg32.c', 'measures a REG_SZ itself'))
+          @('the Windows 95 REG_SZ rule', 'runtime\native32\reg32.c', 'measures a REG_SZ itself'),
+          @('the pad''s own rate', 'runtime\present\present.h', 'present_pad_ms'))
 function Missing { @($need | Where-Object {
   $f = Join-Path $Toolkit $_[1]
   -not ((Test-Path $f) -and (Select-String -Path $f -Pattern $_[2] -SimpleMatch -Quiet)) } | ForEach-Object { $_[0] }) }
