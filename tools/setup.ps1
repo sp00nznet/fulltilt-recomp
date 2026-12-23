@@ -10,8 +10,7 @@
 #   -Disc <E:\ or a folder>   your disc: a drive, a mounted ISO or a copy of it
 #   -Yes                      answer yes to every install question
 #
-# The toolkit is ..\pcrecomp (PCRECOMP overrides it), on branch fulltilt
-# until its change is on main.
+# The toolkit is ..\pcrecomp (PCRECOMP overrides it), on main.
 param([switch]$Force, [switch]$Yes, [string]$Disc = "")
 
 $ErrorActionPreference = 'Stop'
@@ -112,7 +111,7 @@ if (-not (Test-Path (Join-Path $Toolkit 'tools\lift\lift32.py'))) {
 # each found by a line it adds.
 $need = @(@('the multi-module loader (modules32)', 'runtime\native32\modules32.c', 'native32_modules_map'),
           @('the presenter (runtime/present)', 'cmake\pcrecomp_present.cmake', 'pcrecomp_present'),
-          @('the Windows 95 REG_SZ rule (branch fulltilt)', 'runtime\native32\reg32.c', 'measures a REG_SZ itself'))
+          @('the Windows 95 REG_SZ rule', 'runtime\native32\reg32.c', 'measures a REG_SZ itself'))
 function Missing { @($need | Where-Object {
   $f = Join-Path $Toolkit $_[1]
   -not ((Test-Path $f) -and (Select-String -Path $f -Pattern $_[2] -SimpleMatch -Quiet)) } | ForEach-Object { $_[0] }) }

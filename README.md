@@ -52,7 +52,8 @@ build.cmd                    # build\fulltilt.exe and the three tables
 build\fulltilt.exe --run     # or cadet.exe, pirates.exe, dragon.exe
 ```
 
-Until its change reaches main, this needs pcrecomp branch `fulltilt`.
+This needs an up-to-date pcrecomp `main` (23 December 2026 or later); Setup
+checks, and says so if yours is older.
 
 ## Playing
 

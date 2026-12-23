@@ -88,7 +88,8 @@ asks "Yes [Left] No [Right]".
 - The settings the installer wrote to the registry are made on first start, in
   `FullTilt-registry.reg`. High scores go there when the table exits.
 - The game writes text to the registry with a size two letters short. Windows 95
-  ignored the size. pcrecomp's private registry now does too (branch `fulltilt`).
+  ignored the size. pcrecomp's private registry now does too
+  (pcrecomp#308).
 
 ## The disc
 
