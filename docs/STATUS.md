@@ -1,6 +1,9 @@
 # Status
 
-Updated 2026-12-23.
+Updated 2026-12-23. Checked again on 2026-12-25 from a clean clone with the
+pcrecomp `main` of that day (c5ef977) and the disc's image mounted as a drive: `Setup.cmd` took 2.5
+minutes, the three 20-second traces [below](#the-physics) came out the same to the byte, each table
+played three or four games by itself to the high scores, and the launcher started Space Cadet.
 
 | | |
 |---|---|
