@@ -229,7 +229,7 @@ static void screen_palette(void) {
 
 static void full_screen(int on) {
     present_set_fullscreen(on);
-    present_ini_set_int("display", "fullscreen", on);
+    present_ini_set_int(present_title.section, "fullscreen", on);
 }
 
 /* Under the presenter's procedure. Full Screen (F4, and the menu's) is the
@@ -405,7 +405,7 @@ static void game_command(int id) {
     if (id == ID_SMOOTH) {
         g_smooth ^= 1;
         g_next_picture = 0;
-        present_ini_set_int("display", "smooth", g_smooth);
+        present_ini_set_int(present_title.section, "smooth", g_smooth);
     } else PostMessageA(g_wnd, WM_COMMAND, id, 0);
 }
 
@@ -1292,6 +1292,7 @@ static int host_main(int argc, char** argv) {
         else if (!strcmp(a, "--classic")) {
             g_classic = 1, g_smooth = 0, present_pad_on = 0;
             g_present.scale = PRESENT_INTEGER, g_present.look = 0, g_present.fullscreen = 0;
+            present_title.section = "classic";     /* what is changed here is saved there: the player's settings stay */
             strcat(g_host_args, " --classic");
         }
         else if (!strcmp(a, "--smooth") && more) g_smooth = atoi(argv[++i]) != 0;

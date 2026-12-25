@@ -16,3 +16,4 @@
   in F10, and `--classic` for the game as it was.
 - `--auto` plays a table by itself; missions, quests, modes, multiball, tilt and
   games for two to four players have now been seen.
+- What F9, F11, F12 and the menu change in `--classic` is no longer saved over your own settings.
