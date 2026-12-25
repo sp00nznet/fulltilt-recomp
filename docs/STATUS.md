@@ -12,21 +12,16 @@ Updated 2026-12-23.
 | Physics | 125 steps a second at any picture rate, and the same ball path to the last digit ([below](#the-physics)) |
 | Sound | DirectSound opens. Music is off until Ctrl+M, as the game ships; it then streams to the MIDI device. Nobody has listened |
 | Lift | 6,200 functions, 0 errors, 15 unimplemented instructions (`aad`, `sgdt`, `das`, `aaa`; not looked into, none stopped a run) |
-| Build | netlab farm (clang-cl), and `Setup.cmd` end to end from a clean clone on a test VM (MSVC, 2 to 3 minutes). Both builds give the same traces |
+| Build | clang-cl on our build farm, and `Setup.cmd` end to end from a clean clone on a test VM (MSVC, 2 to 3 minutes). Both builds give the same traces |
 
-| Launch | Flippers up | Score |
+| Space Cadet | Skulduggery | Dragon's Keep |
 |---|---|---|
-| ![](img/cadet-launch.png) | ![](img/cadet-flippers.png) | ![](img/cadet-score.png) |
-| ![](img/pirates-launch.png) | ![](img/pirates-flippers.png) | ![](img/pirates-score.png) |
-| ![](img/dragon-launch.png) | ![](img/dragon-flippers.png) | ![](img/dragon-score.png) |
+| ![](img/cadet-score.png) | ![](img/pirates-flippers.png) | ![](img/dragon-flippers.png) |
 
-Z lifts the left flipper only, and / the right one only:
+Z lifts the left flipper only, and / the right one only. The end of a scripted
+game:
 
-![Z](img/flipper-left.png) ![/](img/flipper-right.png)
-
-Paused, and the end of a scripted game:
-
-![Paused](img/paused.png) ![High scores](img/high-scores.png)
+![High scores](img/high-scores.png)
 
 Every image is the game's own frame (`--shot`), never a screen read.
 
@@ -54,9 +49,9 @@ With `--fast`, 20 minutes of play take about two.
 | Dragon's Keep | Quests: Rescue Maiden, Dragon Pass, Dragon Hoard, Wizard's Fury, Fire Lizards selected, and quest bonuses. Gargoyle Gaggle-Ball with two balls in play. Game over |
 | Skulduggery | Lava-Ball with three balls in play. Modes: Tavern, Treasure Hunt, Storm, Attack Ship, Bermuda Triangle. Bonuses, game over |
 
-| Mission completed | Gaggle-Ball | Lava-Ball | Attack Ship |
-|---|---|---|---|
-| ![](img/cadet-mission.png) | ![](img/dragon-multiball.png) | ![](img/pirates-lavaball.png) | ![](img/pirates-mode.png) |
+| Mission completed | Gaggle-Ball | Lava-Ball |
+|---|---|---|
+| ![](img/cadet-mission.png) | ![](img/dragon-multiball.png) | ![](img/pirates-lavaball.png) |
 
 The same seed gives the same game: five of these games, run again on another
 machine, logged the same 2,266 events.

@@ -13,7 +13,9 @@ and the binaries are not patched.
 
 **All three tables play**, by script: the plunger launches, the flippers answer
 their keys and the score climbs; missions, multiball and tilt have been seen. The launcher starts each table and the tables
-go back to it. Nobody has played it by hand yet, and nobody has listened to it.
+go back to it. All of this was tested by script on our test machines: nobody has
+played it by hand yet, listened to it, or tried a real controller. The game's help
+file does not open on today's Windows. There is no Linux or macOS build.
 See **[docs/STATUS.md](docs/STATUS.md)** for what was measured and what was not
 tried.
 
@@ -98,6 +100,11 @@ For testing, `--headless` runs on a desktop of its own, `--shot S FILE.bmp`
 saves the game's own frame, `--down`, `--up` and `--command` script input, and
 `--trace FILE.csv` logs the ball at every step
 ([docs/STATUS.md](docs/STATUS.md#running-it)). `--help` lists the rest.
+
+## Contributors
+
+See [CONTRIBUTORS.md](CONTRIBUTORS.md) for who did what, and
+[CONTRIBUTING.md](CONTRIBUTING.md) before you send something.
 
 ## License
 
