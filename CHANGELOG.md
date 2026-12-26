@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.1.0] - 2026-12-25
 
 - 2026-12-23: first lift and boot. The launcher and three tables: 6,200
   functions, 0 lift errors, 0 unresolved imports, built at /O1.
